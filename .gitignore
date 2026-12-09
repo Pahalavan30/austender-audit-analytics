@@ -10,3 +10,4 @@ venv/
 # Power BI temp files
 *.pbix.bak
 ~$*
+data/processed/

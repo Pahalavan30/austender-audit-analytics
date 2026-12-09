@@ -28,26 +28,33 @@ DAYS = RAW / "days"
 DAYS.mkdir(parents=True, exist_ok=True)
 
 
-def get_json(url: str) -> dict:
-    """GET a URL, retrying a few times if the server is slow or busy."""
+def get_json(url: str):
+    """GET a URL. Retries if the server is slow or busy.
+    Returns None if the API rejects the request (e.g. a day with no contracts)."""
     for attempt in range(4):
         try:
             r = requests.get(url, timeout=60)
             if r.status_code == 200:
                 return r.json()
+            if 400 <= r.status_code < 500 and r.status_code != 429:
+                print(f"   HTTP {r.status_code}: {r.text[:150]}")
+                return None  # retrying won't help
             print(f"   HTTP {r.status_code}, retrying...")
         except requests.RequestException as e:
             print(f"   {type(e).__name__}, retrying...")
         time.sleep(2 * (attempt + 1))
-    raise SystemExit(f"Could not download {url}")
+    raise SystemExit(f"Could not download {url} - run the script again to resume")
 
 
-def download_day(day: date) -> list:
-    """All releases published on one day, following 'next' pages if there are any."""
+def download_day(day: date):
+    """All releases published on one day, following 'next' pages if there are any.
+    Returns None if the API rejected the day."""
     url = API.format(start=f"{day}T00:00:00Z", end=f"{day}T23:59:59Z")
     releases = []
     while url:
         page = get_json(url)
+        if page is None:
+            return None if not releases else releases
         releases += page.get("releases", [])
         url = (page.get("links") or {}).get("next")
     return releases
@@ -109,15 +116,24 @@ def flatten(release: dict):
 
 
 # 1. Download each day (skip days already saved)
+skipped = []
 day = START
 while day <= END:
     out = DAYS / f"{day}.json"
     if not out.exists():
         releases = download_day(day)
-        out.write_text(json.dumps(releases))
-        print(f"{day}: {len(releases)} releases")
+        if releases is None:
+            skipped.append(day)
+            print(f"{day}: skipped (API rejected this day - {day:%A})")
+        else:
+            out.write_text(json.dumps(releases))
+            print(f"{day}: {len(releases)} releases")
         time.sleep(0.5)  # be polite to the government server
     day += timedelta(days=1)
+
+if skipped:
+    print(f"\nSkipped {len(skipped)} days the API rejected:")
+    print(", ".join(f"{d} ({d:%a})" for d in skipped))
 
 # 2. Flatten every saved day into two tables
 contracts, amendments = [], []
